@@ -1,10 +1,6 @@
 [
   {
-    "url": "https://github.com/frappe/erpnext",
-    "branch": "version-15"
-  },
-  {
-    "url": "https://github.com/weavermarquez/airline-management-sim.git",
+    "url": "https://github.com/weavermarquez/promethean-soup.git",
     "branch": "main"
   }
 ]

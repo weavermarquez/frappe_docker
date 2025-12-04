@@ -5,6 +5,7 @@ on:
     branches:
       - prod-server
       - airplane-deployment
+      - psoup
     paths:
       - 'production-apps.json'
       - 'images/custom/**'
@@ -13,7 +14,8 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}-airplane
+  # Image name based on branch: psoup branch → psoup image, others → airplane
+  IMAGE_NAME: ${{ github.repository }}-${{ github.ref_name == 'psoup' && 'psoup' || 'airplane' }}
 
 jobs:
   build:
