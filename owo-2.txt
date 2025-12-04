@@ -1,0 +1,131 @@
+# frappe-backend.container
+[Container]
+Image=frappe/erpnext:v15.22.1
+Pod=frappe.pod
+Volume=sites:/home/frappe/frappe-bench/sites
+Volume=logs:/home/frappe/frappe-bench/logs
+
+---
+
+# frappe-configurator.container
+[Container]
+Entrypoint=["bash","-c"]
+Environment=DB_HOST=db DB_PORT=3306 REDIS_CACHE=redis-cache:6379 REDIS_QUEUE=redis-queue:6379 SOCKETIO_PORT=9000
+Exec='ls -1 apps > sites/apps.txt; bench set-config -g db_host $$DB_HOST; bench set-config -gp db_port $$DB_PORT; bench set-config -g redis_cache "redis://$$REDIS_CACHE"; bench set-config -g redis_queue "redis://$$REDIS_QUEUE"; bench set-config -g redis_socketio "redis://$$REDIS_QUEUE"; bench set-config -gp socketio_port $$SOCKETIO_PORT;
+'
+Image=frappe/erpnext:v15.22.1
+Pod=frappe.pod
+Volume=sites:/home/frappe/frappe-bench/sites
+Volume=logs:/home/frappe/frappe-bench/logs
+
+---
+
+# frappe-create-site.container
+[Container]
+Entrypoint=["bash","-c"]
+Exec='wait-for-it -t 120 db:3306; wait-for-it -t 120 redis-cache:6379; wait-for-it -t 120 redis-queue:6379; export start=`date +%s`; until [[ -n `grep -hs ''^ sites/common_site_config.json | jq -r ".db_host // empty"` ]] && '"\\
+  [[ -n "'`grep -hs ''^ sites/common_site_config.json | jq -r ".redis_cache // empty"` ]] && '"\\
+  [[ -n "'`grep -hs ''^ sites/common_site_config.json | jq -r ".redis_queue // empty"` ]];
+do
+  echo "Waiting for sites/common_site_config.json to be created";
+  sleep 5;
+  if (( `date +%s`-start > 120 )); then
+    echo "could not find sites/common_site_config.json with required keys";
+    exit 1
+  fi
+done; echo "sites/common_site_config.json found"; bench new-site --no-mariadb-socket --admin-password=admin --db-root-password=admin --install-app erpnext --set-default frontend;
+'
+Image=frappe/erpnext:v15.22.1
+Pod=frappe.pod
+Volume=sites:/home/frappe/frappe-bench/sites
+Volume=logs:/home/frappe/frappe-bench/logs
+
+---
+
+# frappe-db.container
+[Container]
+Environment=MYSQL_ROOT_PASSWORD=admin
+Exec='--character-set-server=utf8mb4' '--collation-server=utf8mb4_unicode_ci' --skip-character-set-client-handshake --skip-innodb-read-only-compressed
+HealthCmd=mysqladmin ping -h localhost --password=admin
+HealthInterval=1s
+HealthRetries=15
+Image=mariadb:10.6
+Pod=frappe.pod
+Volume=db-data:/var/lib/mysql
+
+---
+
+# frappe-frontend.container
+[Unit]
+Requires=websocket.service
+After=websocket.service
+
+[Container]
+Environment=BACKEND=backend:8000 FRAPPE_SITE_NAME_HEADER=frontend SOCKETIO=websocket:9000 UPSTREAM_REAL_IP_ADDRESS=127.0.0.1 UPSTREAM_REAL_IP_HEADER=X-Forwarded-For UPSTREAM_REAL_IP_RECURSIVE=off PROXY_READ_TIMEOUT=120 CLIENT_MAX_BODY_SIZE=50m
+Exec=nginx-entrypoint.sh
+Image=frappe/erpnext:v15.22.1
+Pod=frappe.pod
+Volume=sites:/home/frappe/frappe-bench/sites
+Volume=logs:/home/frappe/frappe-bench/logs
+
+---
+
+# frappe-queue-long.container
+[Container]
+Exec=bench worker --queue 'long,default,short'
+Image=frappe/erpnext:v15.22.1
+Pod=frappe.pod
+Volume=sites:/home/frappe/frappe-bench/sites
+Volume=logs:/home/frappe/frappe-bench/logs
+
+---
+
+# frappe-queue-short.container
+[Container]
+Exec=bench worker --queue 'short,default'
+Image=frappe/erpnext:v15.22.1
+Pod=frappe.pod
+Volume=sites:/home/frappe/frappe-bench/sites
+Volume=logs:/home/frappe/frappe-bench/logs
+
+---
+
+# frappe-redis-queue.container
+[Container]
+Image=redis:6.2-alpine
+Pod=frappe.pod
+Volume=redis-queue-data:/data
+
+---
+
+# frappe-redis-cache.container
+[Container]
+Image=redis:6.2-alpine
+Pod=frappe.pod
+Volume=redis-cache-data:/data
+
+---
+
+# frappe-scheduler.container
+[Container]
+Exec=bench schedule
+Image=frappe/erpnext:v15.22.1
+Pod=frappe.pod
+Volume=sites:/home/frappe/frappe-bench/sites
+Volume=logs:/home/frappe/frappe-bench/logs
+
+---
+
+# frappe-websocket.container
+[Container]
+Exec=node /home/frappe/frappe-bench/apps/frappe/socketio.js
+Image=frappe/erpnext:v15.22.1
+Pod=frappe.pod
+Volume=sites:/home/frappe/frappe-bench/sites
+Volume=logs:/home/frappe/frappe-bench/logs
+
+---
+
+# frappe.pod
+[Pod]
+PublishPort=8080:8080

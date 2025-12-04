@@ -1,0 +1,645 @@
+#+TITLE: Production Deployment Scripts - Frappe with airplane_mode
+#+AUTHOR: Weaver Marquez
+#+DATE: 2025-12-03
+#+PROPERTY: header-args:bash :results output
+
+* Overview
+
+This document consolidates all production deployment scripts and configurations for deploying Frappe + ERPNext + airplane_mode using Podman on Fedora Silverblue/uBlue.
+
+** Quick Reference
+- Branch: =prod-server= or =airplane-deployment=
+- Custom Image: =localhost/frappe-airplane:latest=
+- Domain: =frappe.walerie.download=
+- Email: =weavermarquez0@gmail.com=
+
+* Configuration Files
+
+** production-apps.json
+
+Defines which apps to include in the production image.
+
+#+BEGIN_SRC json :tangle production-apps.json
+[
+  {
+    "url": "https://github.com/frappe/erpnext",
+    "branch": "version-15"
+  },
+  {
+    "url": "https://github.com/weavermarquez/airline-management-sim.git",
+    "branch": "main"
+  }
+]
+#+END_SRC
+
+** .env.production
+
+Production environment configuration.
+
+#+BEGIN_SRC conf :tangle .env.production
+# Production Environment Configuration for Frappe + ERPNext + airplane_mode
+# Reference: https://github.com/frappe/frappe_docker/blob/main/docs/environment-variables.md
+
+# Custom Image Configuration
+CUSTOM_IMAGE=localhost/frappe-airplane
+CUSTOM_TAG=latest
+PULL_POLICY=never
+
+# ERPNext Version (not used since we're using custom image)
+ERPNEXT_VERSION=v15.22.1
+
+# Database Configuration
+# IMPORTANT: Set a strong password here!
+DB_PASSWORD=CHANGEME_STRONG_PASSWORD
+# Optional: Use external database
+# DB_HOST=
+# DB_PORT=
+
+# Redis Configuration (using internal Redis by default)
+# REDIS_CACHE=
+# REDIS_QUEUE=
+
+# SSL/HTTPS Configuration with Let's Encrypt
+LETSENCRYPT_EMAIL=weavermarquez0@gmail.com
+SITES=`frappe.walerie.download`
+
+# Site Name Header
+# Leave empty for hostname-based routing (default and recommended)
+# This allows you to access different sites by their hostname
+FRAPPE_SITE_NAME_HEADER=
+
+# HTTP Port Configuration
+# Port to expose on host (default: 8080)
+# For production behind reverse proxy, you might use 80/443
+HTTP_PUBLISH_PORT=8080
+
+# Nginx Proxy Configuration
+# Set this if you're behind a reverse proxy (like Traefik, Caddy, nginx)
+UPSTREAM_REAL_IP_ADDRESS=127.0.0.1
+UPSTREAM_REAL_IP_HEADER=X-Forwarded-For
+UPSTREAM_REAL_IP_RECURSIVE=off
+
+# Timeout Configuration
+# Increase if you have long-running operations
+PROXY_READ_TIMEOUT=120
+
+# Upload Size Limit
+# Increase if you need to upload large files
+CLIENT_MAX_BODY_SIZE=50m
+
+# Restart Policy
+# Options: no, always, on-failure, unless-stopped
+RESTART_POLICY=unless-stopped
+#+END_SRC
+
+** compose.override.yaml
+
+Overrides for using custom image.
+
+#+BEGIN_SRC yaml :tangle compose.override.yaml
+# Override for custom image
+# This file overrides compose.yaml to use our custom-built image
+# Usage: podman-compose -f compose.yaml -f compose.override.yaml up -d
+
+version: "3.7"
+
+x-customizable-image: &customizable_image
+  image: ${CUSTOM_IMAGE:-localhost/frappe-airplane}:${CUSTOM_TAG:-latest}
+  pull_policy: ${PULL_POLICY:-never}
+  restart: ${RESTART_POLICY:-unless-stopped}
+#+END_SRC
+
+* Build Script
+
+** build-production.sh
+
+#+BEGIN_SRC bash :tangle build-production.sh :shebang #!/bin/bash
+# Build custom Frappe production image with ERPNext and airplane_mode
+# For use with Podman on Fedora/RHEL
+
+set -e
+
+echo "========================================"
+echo "Building Production Frappe Image"
+echo "========================================"
+echo ""
+
+# Check if production-apps.json exists
+if [ ! -f "production-apps.json" ]; then
+    echo "Error: production-apps.json not found!"
+    exit 1
+fi
+
+echo "Apps to be included:"
+cat production-apps.json | jq -r '.[] | "  - \(.url) (\(.branch))"'
+echo ""
+
+# Encode apps.json to base64
+export APPS_JSON_BASE64=$(base64 -w 0 production-apps.json)
+
+echo "Building image with podman..."
+echo ""
+
+# Build the image using podman build
+podman build \
+  --build-arg=APPS_JSON_BASE64=$APPS_JSON_BASE64 \
+  --build-arg=FRAPPE_BRANCH=version-15 \
+  --build-arg=FRAPPE_PATH=https://github.com/frappe/frappe \
+  --build-arg=PYTHON_VERSION=3.11.6 \
+  --build-arg=NODE_VERSION=18.18.2 \
+  --tag=localhost/frappe-airplane:latest \
+  --tag=localhost/frappe-airplane:v1.0.0 \
+  --file=images/custom/Containerfile \
+  --format=docker \
+  .
+
+echo ""
+echo "========================================"
+echo "✓ Build Complete!"
+echo "========================================"
+echo ""
+echo "Image tags:"
+echo "  - localhost/frappe-airplane:latest"
+echo "  - localhost/frappe-airplane:v1.0.0"
+echo ""
+echo "Image size:"
+podman images localhost/frappe-airplane:latest --format "{{.Size}}"
+echo ""
+echo "Next steps:"
+echo "  1. Configure .env.production with your settings"
+echo "  2. Run ./deploy-production.sh to deploy"
+echo ""
+#+END_SRC
+
+** Usage
+
+#+BEGIN_SRC bash
+# Make script executable
+chmod +x build-production.sh
+
+# Run the build
+./build-production.sh
+#+END_SRC
+
+Build time: ~15-20 minutes
+
+* Deploy Script
+
+** deploy-production.sh
+
+#+BEGIN_SRC bash :tangle deploy-production.sh :shebang #!/bin/bash
+# Deploy Frappe Production with airplane_mode app
+# This script helps deploy the custom-built Frappe image to production
+
+set -e
+
+echo "=========================================="
+echo "Frappe Production Deployment"
+echo "=========================================="
+echo ""
+
+# Check if custom image exists
+if ! podman image exists localhost/frappe-airplane:latest; then
+    echo "❌ Error: Custom image not found!"
+    echo "Please run ./build-production.sh first to build the image."
+    exit 1
+fi
+
+echo "✓ Custom image found: localhost/frappe-airplane:latest"
+echo ""
+
+# Check for .env file
+if [ ! -f ".env.production" ]; then
+    echo "❌ Error: .env.production not found!"
+    echo "Please copy and configure .env.production with your settings."
+    exit 1
+fi
+
+echo "=========================================="
+echo "Configuration Check"
+echo "=========================================="
+echo ""
+
+# Source the .env file to check configuration
+set -a
+source .env.production
+set +a
+
+echo "Custom Image: ${CUSTOM_IMAGE}:${CUSTOM_TAG}"
+echo "Database Password: $(echo $DB_PASSWORD | sed 's/./*/g')"
+echo "Let's Encrypt Email: ${LETSENCRYPT_EMAIL}"
+echo "Sites: ${SITES}"
+echo "HTTP Port: ${HTTP_PUBLISH_PORT:-8080}"
+echo ""
+
+read -p "Does this configuration look correct? (y/N) " -n 1 -r
+echo ""
+if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+    echo "Deployment cancelled. Please update .env.production and try again."
+    exit 1
+fi
+
+echo ""
+echo "=========================================="
+echo "Starting Services"
+echo "=========================================="
+echo ""
+
+# Copy .env.production to .env
+cp .env.production .env
+
+# Start services using compose.yaml and compose.override.yaml
+podman-compose -f compose.yaml -f compose.override.yaml up -d
+
+echo ""
+echo "=========================================="
+echo "Waiting for services to be ready..."
+echo "=========================================="
+echo ""
+
+sleep 10
+
+# Check service status
+echo "Service Status:"
+podman-compose -f compose.yaml -f compose.override.yaml ps
+
+echo ""
+echo "=========================================="
+echo "✓ Deployment Complete!"
+echo "=========================================="
+echo ""
+echo "Next steps:"
+echo "  1. Create a new site:"
+echo "     podman-compose -f compose.yaml -f compose.override.yaml exec backend \\"
+echo "       bench new-site <your-site-name> --admin-password <password>"
+echo ""
+echo "  2. Install apps to the site:"
+echo "     podman-compose -f compose.yaml -f compose.override.yaml exec backend \\"
+echo "       bench --site <your-site-name> install-app erpnext"
+echo "     podman-compose -f compose.yaml -f compose.override.yaml exec backend \\"
+echo "       bench --site <your-site-name> install-app airplane_mode"
+echo ""
+echo "  3. Access your site at: http://localhost:${HTTP_PUBLISH_PORT:-8080}"
+echo ""
+echo "Logs: podman-compose -f compose.yaml -f compose.override.yaml logs -f"
+echo ""
+#+END_SRC
+
+** Usage
+
+#+BEGIN_SRC bash
+# Make script executable
+chmod +x deploy-production.sh
+
+# Run the deployment
+./deploy-production.sh
+#+END_SRC
+
+* Complete Deployment Workflow
+
+** 1. Build Custom Image
+
+#+BEGIN_SRC bash
+# Build the production image with all apps baked in
+./build-production.sh
+#+END_SRC
+
+This will:
+- Read =production-apps.json= to see which apps to include
+- Build a container image with Frappe Framework, ERPNext, and airplane_mode
+- Tag the image as =localhost/frappe-airplane:latest= and =v1.0.0=
+- Build time: ~15-20 minutes
+
+** 2. Configure Environment
+
+#+BEGIN_SRC bash
+# Edit production environment file
+nano .env.production
+#+END_SRC
+
+Critical settings to update:
+- =DB_PASSWORD= - Set a strong database password
+- =LETSENCRYPT_EMAIL= - Your email for SSL certificates
+- =SITES= - Your domain name in backticks
+
+Generate a strong password:
+#+BEGIN_SRC bash
+openssl rand -base64 32
+#+END_SRC
+
+** 3. Deploy Services
+
+#+BEGIN_SRC bash
+# Deploy all services
+./deploy-production.sh
+#+END_SRC
+
+This will:
+- Verify the custom image exists
+- Validate your configuration
+- Start all services (frontend, backend, database, Redis, workers)
+- Show service status
+
+** 4. Create Site
+
+#+BEGIN_SRC bash
+# Enter the backend container
+podman-compose -f compose.yaml -f compose.override.yaml exec backend bash
+
+# Create your site (inside container)
+bench new-site frappe.walerie.download --admin-password <your-password>
+
+# Install ERPNext
+bench --site frappe.walerie.download install-app erpnext
+
+# Install airplane_mode
+bench --site frappe.walerie.download install-app airplane_mode
+
+# Set as default site (optional)
+bench use frappe.walerie.download
+
+# Exit container
+exit
+#+END_SRC
+
+** 5. Configure DNS
+
+Point your domain to this server's IP:
+#+BEGIN_EXAMPLE
+A Record: frappe.walerie.download → YOUR_SERVER_IP
+#+END_EXAMPLE
+
+** 6. Access Site
+
+Visit: =http://frappe.walerie.download:8080=
+
+Default login:
+- Username: =Administrator=
+- Password: The password you set during site creation
+
+* SSL/HTTPS Options
+
+** Option 1: Tailscale Serve (Easiest for Internal Use)
+
+#+BEGIN_SRC bash
+# Serve via Tailscale HTTPS
+tailscale serve --bg --https 443 http://localhost:8080
+
+# Create hostname symlink for Frappe routing
+podman-compose -f compose.yaml -f compose.override.yaml exec backend bash
+cd sites
+ln -sf frappe.walerie.download waldown.fawn-augmented.ts.net
+exit
+
+# Access at: https://waldown.fawn-augmented.ts.net
+#+END_SRC
+
+** Option 2: Tailscale Funnel (Public Access)
+
+#+BEGIN_SRC bash
+# Expose publicly via Tailscale
+tailscale funnel --bg --https 443 http://localhost:8080
+#+END_SRC
+
+** Option 3: Let's Encrypt (Direct)
+
+Use the built-in Let's Encrypt support in frappe_docker by exposing ports 80/443.
+
+* Management Commands
+
+** Service Management
+
+#+BEGIN_SRC bash
+# View all logs
+podman-compose -f compose.yaml -f compose.override.yaml logs -f
+
+# View specific service logs
+podman-compose -f compose.yaml -f compose.override.yaml logs -f backend
+
+# Restart all services
+podman-compose -f compose.yaml -f compose.override.yaml restart
+
+# Stop all services
+podman-compose -f compose.yaml -f compose.override.yaml down
+
+# Check service status
+podman-compose -f compose.yaml -f compose.override.yaml ps
+#+END_SRC
+
+** Bench Commands
+
+#+BEGIN_SRC bash
+# Enter backend container
+podman-compose -f compose.yaml -f compose.override.yaml exec backend bash
+
+# Run migrations
+bench --site <sitename> migrate
+
+# Clear cache
+bench --site <sitename> clear-cache
+
+# Console
+bench --site <sitename> console
+
+# List apps
+bench --site <sitename> list-apps
+
+# Update app
+bench --site <sitename> migrate
+#+END_SRC
+
+** Backup and Restore
+
+#+BEGIN_SRC bash
+# Backup site with files
+podman-compose -f compose.yaml -f compose.override.yaml exec backend \
+  bench --site <sitename> backup --with-files
+
+# Backups stored in: sites/<sitename>/private/backups/
+
+# Restore site
+podman-compose -f compose.yaml -f compose.override.yaml exec backend \
+  bench --site <sitename> restore /path/to/backup.sql.gz
+#+END_SRC
+
+* Updating the Application
+
+** Update airplane_mode App
+
+#+BEGIN_SRC bash
+# 1. Rebuild image with latest code
+./build-production.sh
+
+# 2. Stop services
+podman-compose -f compose.yaml -f compose.override.yaml down
+
+# 3. Restart with new image
+podman-compose -f compose.yaml -f compose.override.yaml up -d
+
+# 4. Run migrations
+podman-compose -f compose.yaml -f compose.override.yaml exec backend \
+  bench --site <sitename> migrate
+#+END_SRC
+
+** Update Frappe/ERPNext
+
+Edit =production-apps.json= to change versions, then rebuild image:
+
+#+BEGIN_SRC bash
+# Update production-apps.json with new branches
+nano production-apps.json
+
+# Rebuild
+./build-production.sh
+
+# Redeploy
+./deploy-production.sh
+
+# Run migrations
+podman-compose -f compose.yaml -f compose.override.yaml exec backend \
+  bench --site <sitename> migrate
+#+END_SRC
+
+* Troubleshooting
+
+** Disk Space Issues
+
+If build fails with "no space left on device":
+
+#+BEGIN_SRC bash
+# Clean up unused images and containers
+podman system prune -af --volumes
+
+# Check disk space
+df -h
+
+# Check Podman storage usage
+podman system df
+#+END_SRC
+
+** Services Won't Start
+
+#+BEGIN_SRC bash
+# Check logs
+podman-compose -f compose.yaml -f compose.override.yaml logs
+
+# Check container status
+podman-compose -f compose.yaml -f compose.override.yaml ps
+
+# Restart specific service
+podman-compose -f compose.yaml -f compose.override.yaml restart backend
+#+END_SRC
+
+** Site Not Accessible
+
+1. Check if frontend is running:
+   #+BEGIN_SRC bash
+   podman-compose -f compose.yaml -f compose.override.yaml ps frontend
+   #+END_SRC
+
+2. Check nginx logs:
+   #+BEGIN_SRC bash
+   podman-compose -f compose.yaml -f compose.override.yaml logs frontend
+   #+END_SRC
+
+3. Verify site exists:
+   #+BEGIN_SRC bash
+   podman-compose -f compose.yaml -f compose.override.yaml exec backend \
+     bench --site <sitename> list-apps
+   #+END_SRC
+
+** Database Connection Issues
+
+1. Check database is healthy:
+   #+BEGIN_SRC bash
+   podman-compose -f compose.yaml -f compose.override.yaml ps db
+   #+END_SRC
+
+2. Verify credentials in =.env.production=
+
+3. Check database logs:
+   #+BEGIN_SRC bash
+   podman-compose -f compose.yaml -f compose.override.yaml logs db
+   #+END_SRC
+
+** App Not Found Errors
+
+#+BEGIN_SRC bash
+# Verify app is in image
+podman-compose -f compose.yaml -f compose.override.yaml exec backend \
+  ls -la apps/
+
+# Check apps.txt
+podman-compose -f compose.yaml -f compose.override.yaml exec backend \
+  cat sites/apps.txt
+
+# Rebuild image if app is missing
+./build-production.sh
+#+END_SRC
+
+* Architecture Overview
+
+** Services
+- *frontend* - Nginx reverse proxy (port 8080)
+- *backend* - Gunicorn WSGI server
+- *websocket* - Socket.io for real-time updates
+- *scheduler* - Background job scheduler
+- *queue-short* - Fast background jobs
+- *queue-long* - Long-running background jobs
+- *db* - MariaDB database
+- *redis-cache* - Redis for caching
+- *redis-queue* - Redis for job queue
+- *configurator* - One-time configuration setup
+
+** Container Image Contents
+- Frappe Framework (version-15)
+- ERPNext (version-15)
+- airplane_mode (main branch)
+- All Python and Node.js dependencies
+- Pre-built frontend assets
+
+** Data Persistence
+
+Data is stored in named volumes:
+- =frappe_docker_sites= - Site files and configs
+- =frappe_docker_db-data= - Database
+- =frappe_docker_redis-cache-data= - Redis cache
+- =frappe_docker_redis-queue-data= - Redis queue
+
+* Tangling Files
+
+To extract all configuration files from this org document:
+
+#+BEGIN_SRC bash
+# If using Emacs with org-mode
+M-x org-babel-tangle
+
+# Or use org-tangle from command line
+emacs --batch -l org --eval "(org-babel-tangle-file \"PRODUCTION_SCRIPTS.org\")"
+#+END_SRC
+
+This will create:
+- =production-apps.json=
+- =.env.production=
+- =compose.override.yaml=
+- =build-production.sh=
+- =deploy-production.sh=
+
+* Changelog
+
+** 2025-12-03
+- Consolidated all production scripts into org file
+- Fixed README.md issue in airplane_mode app
+- Resolved disk space issues during build
+- Documented complete deployment workflow
+- Added troubleshooting section
+- Created literate programming structure with tangling support
+
+* Additional Resources
+
+- [[https://github.com/frappe/frappe_docker][Frappe Docker Documentation]]
+- [[https://frappeframework.com/docs][Frappe Framework Docs]]
+- [[https://docs.erpnext.com][ERPNext Documentation]]
+- [[https://docs.podman.io/][Podman Documentation]]
+- [[file:PODMAN_SETUP.org][Development Setup Guide]]
+- [[file:PRODUCTION_DEPLOYMENT.org][Detailed Production Deployment Guide]]

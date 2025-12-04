@@ -1,0 +1,479 @@
+#+TITLE: Frappe Docker Development Setup with Podman on Fedora
+#+AUTHOR: Weaver Marquez
+#+DATE: 2025-12-03
+
+* Overview
+
+This document describes the setup and changes made to run frappe_docker with podman-compose on Fedora (SELinux-enabled system) for development with the airplane_mode custom app.
+
+** Branch: airplane-deployment
+This branch contains modifications specific to the airplane_mode app deployment and Podman compatibility.
+
+* Critical Changes for Podman Compatibility
+
+** 1. SELinux Volume Labeling (CRITICAL!)
+
+*** Problem
+SELinux prevents containers from accessing host-mounted directories by default, resulting in "Permission denied" errors.
+
+*** Solution
+Modified =.devcontainer/docker-compose.yml= line 50:
+
+#+BEGIN_SRC yaml
+# BEFORE:
+volumes:
+  - ..:/workspace:cached
+
+# AFTER:
+volumes:
+  - ..:/workspace:z,cached
+#+END_SRC
+
+The =:z= flag tells Podman to relabel the content with the correct SELinux context for container access.
+
+*** Important Note
+- =:z= is for exclusive container access (recommended for development)
+- =:Z= would be for shared access across multiple containers
+- This change is SAFE to keep even if syncing with upstream - it's ignored by Docker on non-SELinux systems
+
+** 2. Container Permissions
+
+*** Problem
+Files mounted from host are owned by the host user (=core=), but the container runs as =frappe= user.
+
+*** Solution
+After starting containers, run:
+
+#+BEGIN_SRC bash
+podman exec -u 0 devcontainer_frappe_1 chown -R frappe:frappe /workspace/development
+#+END_SRC
+
+This needs to be done once after container creation or when the development directory is recreated.
+
+* Custom App Setup (airplane_mode)
+
+** App Repository
+- Repo: =git@github.com:weavermarquez/airline-management-sim.git=
+- Branch: =main=
+- App name in Frappe: =airplane_mode=
+
+** Missing README.md Issue
+
+*** Problem
+The airplane_mode app's =pyproject.toml= references =README.md= but the file doesn't exist, causing installation failures.
+
+*** Solution
+Create a minimal README.md in the app directory:
+
+#+BEGIN_SRC bash
+echo "# Airplane Mode" > /workspace/development/frappe-bench/apps/airplane_mode/README.md
+#+END_SRC
+
+** Apps Configuration
+
+Created =development/apps.json=:
+
+#+BEGIN_SRC json
+[
+  {
+    "url": "https://github.com/frappe/erpnext",
+    "branch": "version-15"
+  },
+  {
+    "url": "git@github.com:weavermarquez/airline-management-sim.git",
+    "branch": "main"
+  }
+]
+#+END_SRC
+
+Note: Frappe is installed automatically as a dependency of ERPNext.
+
+** Manual Installation Steps
+
+If using HTTPS instead of SSH (no SSH keys in container):
+
+#+BEGIN_SRC bash
+cd /workspace/development/frappe-bench
+bench get-app https://github.com/weavermarquez/airline-management-sim.git --branch main
+
+# Create README.md if missing
+echo "# Airplane Mode" > apps/airplane_mode/README.md
+
+# Install the app
+env/bin/python -m pip install -e apps/airplane_mode
+
+# Add to apps.txt (important!)
+printf "frappe\nerpnext\nairplane_mode\n" > sites/apps.txt
+
+# Install to site
+bench --site development.localhost install-app airplane_mode
+#+END_SRC
+
+* Complete Setup Procedure
+
+** 1. Start Containers
+
+#+BEGIN_SRC bash
+# Clone repo and checkout branch
+git clone git@github.com:weavermarquez/frappe_docker.git
+cd frappe_docker
+git checkout airplane-deployment
+
+# Copy devcontainer config
+cp -R devcontainer-example .devcontainer
+
+# Start services with podman-compose
+podman-compose -f .devcontainer/docker-compose.yml up -d
+
+# Fix permissions
+podman exec -u 0 devcontainer_frappe_1 chown -R frappe:frappe /workspace/development
+#+END_SRC
+
+** 2. Initialize Bench and Apps
+
+#+BEGIN_SRC bash
+# Run installer script
+podman exec -u frappe -w /workspace/development devcontainer_frappe_1 \
+  python installer.py -j apps.json -a admin
+#+END_SRC
+
+This will:
+- Create frappe-bench
+- Install Frappe and ERPNext
+- Create development.localhost site
+- Install apps to the site
+
+Note: The installer will fail on airplane_mode if using SSH without keys. Manual installation required (see above).
+
+** 3. Start Development Server
+
+#+BEGIN_SRC bash
+podman exec -u frappe -w /workspace/development/frappe-bench devcontainer_frappe_1 \
+  bench start
+#+END_SRC
+
+Server will be available at http://localhost:8000
+
+** 4. Setup Tailscale for Remote Access (Optional)
+
+#+BEGIN_SRC bash
+# Serve port 8000 via Tailscale
+tailscale serve --bg 8000
+#+END_SRC
+
+*** Frappe Hostname Configuration
+
+Frappe uses hostname-based routing. For Tailscale access, create a symlink:
+
+#+BEGIN_SRC bash
+podman exec -u frappe -w /workspace/development/frappe-bench/sites devcontainer_frappe_1 \
+  ln -sf development.localhost waldown.fawn-augmented.ts.net
+#+END_SRC
+
+Replace =waldown.fawn-augmented.ts.net= with your actual Tailscale hostname.
+
+* Login Credentials
+
+- Username: =Administrator=
+- Password: =admin=
+- Site: =development.localhost=
+
+* Command Reference
+
+** Container Management
+
+#+BEGIN_SRC bash
+# Start containers
+podman-compose -f .devcontainer/docker-compose.yml up -d
+
+# Stop containers
+podman-compose -f .devcontainer/docker-compose.yml down
+
+# View logs
+podman-compose -f .devcontainer/docker-compose.yml logs -f
+
+# List running containers
+podman-compose -f .devcontainer/docker-compose.yml ps
+#+END_SRC
+
+** Bench Operations (inside container)
+
+#+BEGIN_SRC bash
+# Enter container shell
+podman exec -it -u frappe -w /workspace/development/frappe-bench devcontainer_frappe_1 bash
+
+# Once inside:
+bench start                                    # Start dev server
+bench --site development.localhost migrate     # Run migrations
+bench --site development.localhost clear-cache # Clear cache
+bench get-app <repo-url>                       # Get new app
+bench --site development.localhost install-app <app-name>  # Install app to site
+bench --site development.localhost console     # Python console
+#+END_SRC
+
+* Syncing with Upstream frappe_docker
+
+** Safe Changes to Keep
+
+These changes are safe and should be PRESERVED when syncing:
+
+1. =.devcontainer/docker-compose.yml= - The =:z= flag on volume mount (line 50)
+2. =development/apps.json= - Your custom apps configuration
+3. Any custom scripts or documentation you add
+
+** Potential Breaking Changes
+
+*** Version Bumps
+Upstream may update Frappe/ERPNext versions. Check:
+- =docker-compose.yml= - image versions
+- =devcontainer-example/docker-compose.yml= - bench image version
+
+*** Configuration Changes
+- Database configuration
+- Redis configuration
+- New environment variables
+
+** Recommended Sync Strategy
+
+#+BEGIN_SRC bash
+# Add upstream remote (if not already added)
+git remote add upstream https://github.com/frappe/frappe_docker.git
+
+# Fetch upstream changes
+git fetch upstream
+
+# View differences
+git diff airplane-deployment upstream/main
+
+# Option 1: Rebase (clean history)
+git rebase upstream/main
+
+# Option 2: Merge (preserves history)
+git merge upstream/main
+
+# Resolve conflicts, prioritizing your Podman changes
+# Then test thoroughly before pushing
+#+END_SRC
+
+** Post-Sync Checklist
+
+After syncing with upstream:
+
+- [ ] Verify =:z= flag still in =.devcontainer/docker-compose.yml=
+- [ ] Check =development/apps.json= still has airplane_mode
+- [ ] Test container startup: =podman-compose up -d=
+- [ ] Verify permissions: =ls -la development/= inside container
+- [ ] Test bench start
+- [ ] Test airplane_mode app loads
+- [ ] Update this document with any new required changes
+
+* Troubleshooting
+
+** Permission Denied Errors
+
+#+BEGIN_SRC bash
+# Check SELinux labels
+ls -Z /var/home/core/frappe_docker
+
+# Fix container permissions
+podman exec -u 0 devcontainer_frappe_1 chown -R frappe:frappe /workspace/development
+
+# Restart containers if needed
+podman-compose -f .devcontainer/docker-compose.yml restart
+#+END_SRC
+
+** apps.txt Issues
+
+If you see "App not in apps.txt" errors:
+
+#+BEGIN_SRC bash
+# Check apps.txt
+podman exec -u frappe devcontainer_frappe_1 cat /workspace/development/frappe-bench/sites/apps.txt
+
+# Fix if needed (must have newlines!)
+podman exec -u frappe devcontainer_frappe_1 sh -c \
+  'printf "frappe\nerpnext\nairplane_mode\n" > /workspace/development/frappe-bench/sites/apps.txt'
+#+END_SRC
+
+** Module Not Found Errors
+
+#+BEGIN_SRC bash
+# Reinstall app in virtual environment
+podman exec -u frappe -w /workspace/development/frappe-bench devcontainer_frappe_1 \
+  env/bin/python -m pip install -e apps/airplane_mode
+#+END_SRC
+
+** Container Won't Start
+
+#+BEGIN_SRC bash
+# Check container logs
+podman logs devcontainer_frappe_1
+
+# Check if mariadb is healthy
+podman-compose -f .devcontainer/docker-compose.yml ps
+
+# Restart all services
+podman-compose -f .devcontainer/docker-compose.yml restart
+#+END_SRC
+
+** Tailscale 404 Errors
+
+#+BEGIN_SRC bash
+# Check serve status
+tailscale serve status
+
+# Verify hostname symlink exists
+podman exec -u frappe devcontainer_frappe_1 \
+  ls -la /workspace/development/frappe-bench/sites/
+
+# Test with curl
+curl -H "Host: $(tailscale status --json | jq -r '.Self.DNSName' | sed 's/\.$//')" \
+  http://localhost:8000/
+#+END_SRC
+
+* Architecture Notes
+
+** Container Layout
+
+- =devcontainer_frappe_1= - Main development container
+  - Python 3.11.6
+  - Node.js v16 (via nvm)
+  - Bench CLI
+  - Apps location: =/workspace/development/frappe-bench/apps/=
+  - Sites location: =/workspace/development/frappe-bench/sites/=
+
+- =devcontainer_mariadb_1= - Database
+  - MariaDB 10.6
+  - Root password: =123=
+  - Accessible from frappe container as =mariadb:3306=
+
+- =devcontainer_redis-cache_1= - Redis cache
+- =devcontainer_redis-queue_1= - Redis queue
+
+** Port Mappings
+
+- =8000-8005= - Frappe web servers
+- =9000-9005= - Socket.io servers
+
+** Volume Persistence
+
+- =mariadb-data= - Database files (persistent)
+- =redis-cache-data= - Redis cache (persistent)
+- =redis-queue-data= - Redis queue (persistent)
+- =..:/workspace:z,cached= - Source code (host mount)
+
+* Development Workflow
+
+** Making Changes to airplane_mode
+
+#+BEGIN_SRC bash
+# Edit files in development/frappe-bench/apps/airplane_mode/
+# Changes are auto-reloaded by bench watch
+
+# If you change DocTypes, run migration
+podman exec -u frappe -w /workspace/development/frappe-bench devcontainer_frappe_1 \
+  bench --site development.localhost migrate
+
+# Clear cache after changes
+podman exec -u frappe -w /workspace/development/frappe-bench devcontainer_frappe_1 \
+  bench --site development.localhost clear-cache
+#+END_SRC
+
+** Testing Changes
+
+#+BEGIN_SRC bash
+# Run Python tests
+podman exec -u frappe -w /workspace/development/frappe-bench devcontainer_frappe_1 \
+  bench --site development.localhost run-tests --app airplane_mode
+
+# Access Python console
+podman exec -it -u frappe -w /workspace/development/frappe-bench devcontainer_frappe_1 \
+  bench --site development.localhost console
+#+END_SRC
+
+** Backing Up Work
+
+#+BEGIN_SRC bash
+# Backup site
+podman exec -u frappe -w /workspace/development/frappe-bench devcontainer_frappe_1 \
+  bench --site development.localhost backup
+
+# Backups stored in:
+# /workspace/development/frappe-bench/sites/development.localhost/private/backups/
+#+END_SRC
+
+* Known Issues and Gotchas
+
+** 1. SSH Keys Not Available in Container
+
+The container doesn't have access to host SSH keys by default. Options:
+
+- Use HTTPS URLs for git operations
+- Mount SSH keys (uncomment in docker-compose.yml):
+  #+BEGIN_SRC yaml
+  volumes:
+    - ${HOME}/.ssh:/home/frappe/.ssh
+  #+END_SRC
+
+** 2. Bench Start Blocks Terminal
+
+The =bench start= command runs in foreground. Options:
+
+- Run in background with =bench start > /dev/null 2>&1 &=
+- Use a terminal multiplexer (tmux/screen)
+- Use the background bash option (as done in setup)
+
+** 3. Port 8000 Already in Use
+
+If port 8000 is taken:
+
+#+BEGIN_SRC bash
+# Find what's using it
+sudo lsof -i :8000
+
+# Or change port in docker-compose.yml:
+ports:
+  - 8001-8006:8000-8005  # Use 8001 instead of 8000
+#+END_SRC
+
+** 4. Podman vs Docker Commands
+
+Some differences to be aware of:
+
+| Docker                  | Podman                  | Notes                |
+|-------------------------+-------------------------+----------------------|
+| =docker-compose=        | =podman-compose=        | Drop-in replacement  |
+| =docker exec=           | =podman exec=           | Same syntax          |
+| =/var/run/docker.sock=  | Rootless by default     | Better security      |
+| Root daemon             | Rootless containers     | No daemon needed     |
+| Volume ownership issues | More common with :z/:Z  | SELinux consideration|
+
+* Additional Resources
+
+- [[https://github.com/frappe/frappe_docker][Frappe Docker Upstream]]
+- [[https://frappeframework.com/docs][Frappe Framework Documentation]]
+- [[https://docs.podman.io/][Podman Documentation]]
+- [[https://github.com/containers/podman-compose][Podman Compose]]
+- [[https://tailscale.com/kb/1242/tailscale-serve/][Tailscale Serve Documentation]]
+
+* Version Information
+
+This setup was tested with:
+
+- Fedora: 42 (kernel 6.16.10-200.fc42.x86_64)
+- Podman: (check with =podman --version=)
+- Podman Compose: (check with =podman-compose --version=)
+- Frappe: version-15
+- ERPNext: version-15
+- Python: 3.11.6 (in container)
+- Node.js: v16 (in container)
+- MariaDB: 10.6 (in container)
+
+* Changelog
+
+** 2025-12-03
+- Initial setup documentation
+- Added SELinux volume labeling
+- Configured airplane_mode app
+- Set up Tailscale serve
+- Documented Podman-specific issues and solutions

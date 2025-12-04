@@ -1,0 +1,10 @@
+# Override for custom image
+# This file overrides compose.yaml to use our custom-built image
+# Usage: podman-compose -f compose.yaml -f compose.override.yaml up -d
+
+version: "3.7"
+
+x-customizable-image: &customizable_image
+  image: ${CUSTOM_IMAGE:-localhost/frappe-airplane}:${CUSTOM_TAG:-latest}
+  pull_policy: ${PULL_POLICY:-never}
+  restart: ${RESTART_POLICY:-unless-stopped}
