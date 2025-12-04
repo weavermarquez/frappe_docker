@@ -51,6 +51,8 @@ services:
       - SHELL=/bin/bash
     volumes:
       - ..:/workspace:cached
+      # Mount sibling promethean-soup repo for Rama/forager development
+      - ../../promethean-soup:/workspace/promethean-soup:cached
       # Enable if you require git cloning
       # - ${HOME}/.ssh:/home/frappe/.ssh
     working_dir: /workspace/development
