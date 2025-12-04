@@ -9,14 +9,27 @@ echo "Frappe Production Deployment"
 echo "=========================================="
 echo ""
 
-# Check if custom image exists
-if ! podman image exists localhost/frappe-airplane:latest; then
-    echo "❌ Error: Custom image not found!"
-    echo "Please run ./build-production.sh first to build the image."
-    exit 1
+# Check if custom image exists (try both local and remote)
+IMAGE_NAME="${CUSTOM_IMAGE:-ghcr.io/weavermarquez/frappe_docker-airplane}:${CUSTOM_TAG:-prod-server}"
+
+# Source env first to get CUSTOM_IMAGE and CUSTOM_TAG
+if [ -f ".env.production" ]; then
+    set -a
+    source .env.production
+    set +a
+    IMAGE_NAME="${CUSTOM_IMAGE}:${CUSTOM_TAG}"
 fi
 
-echo "✓ Custom image found: localhost/frappe-airplane:latest"
+if ! podman image exists "$IMAGE_NAME"; then
+    echo "⚠️  Warning: Image $IMAGE_NAME not found locally."
+    echo "Attempting to pull from registry..."
+    if ! podman pull "$IMAGE_NAME"; then
+        echo "❌ Error: Failed to pull image!"
+        exit 1
+    fi
+fi
+
+echo "✓ Custom image found: $IMAGE_NAME"
 echo ""
 
 # Check for .env file

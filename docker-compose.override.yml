@@ -1,0 +1,46 @@
+services:
+  configurator:
+    image: ${CUSTOM_IMAGE:-ghcr.io/weavermarquez/frappe_docker-airplane}:${CUSTOM_TAG:-prod-server}
+    pull_policy: ${PULL_POLICY:-always}
+
+  backend:
+    image: ${CUSTOM_IMAGE:-ghcr.io/weavermarquez/frappe_docker-airplane}:${CUSTOM_TAG:-prod-server}
+    pull_policy: ${PULL_POLICY:-always}
+    restart: ${RESTART_POLICY:-unless-stopped}
+
+  frontend:
+    image: ${CUSTOM_IMAGE:-ghcr.io/weavermarquez/frappe_docker-airplane}:${CUSTOM_TAG:-prod-server}
+    pull_policy: ${PULL_POLICY:-always}
+    restart: ${RESTART_POLICY:-unless-stopped}
+
+  websocket:
+    image: ${CUSTOM_IMAGE:-ghcr.io/weavermarquez/frappe_docker-airplane}:${CUSTOM_TAG:-prod-server}
+    pull_policy: ${PULL_POLICY:-always}
+    restart: ${RESTART_POLICY:-unless-stopped}
+
+  queue-short:
+    image: ${CUSTOM_IMAGE:-ghcr.io/weavermarquez/frappe_docker-airplane}:${CUSTOM_TAG:-prod-server}
+    pull_policy: ${PULL_POLICY:-always}
+    restart: ${RESTART_POLICY:-unless-stopped}
+
+  queue-long:
+    image: ${CUSTOM_IMAGE:-ghcr.io/weavermarquez/frappe_docker-airplane}:${CUSTOM_TAG:-prod-server}
+    pull_policy: ${PULL_POLICY:-always}
+    restart: ${RESTART_POLICY:-unless-stopped}
+
+  scheduler:
+    image: ${CUSTOM_IMAGE:-ghcr.io/weavermarquez/frappe_docker-airplane}:${CUSTOM_TAG:-prod-server}
+    pull_policy: ${PULL_POLICY:-always}
+    restart: ${RESTART_POLICY:-unless-stopped}
+
+  db:
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-123}
+    image: mariadb:11.8
+    restart: ${RESTART_POLICY:-unless-stopped}
+
+  redis-cache:
+    restart: ${RESTART_POLICY:-unless-stopped}
+
+  redis-queue:
+    restart: ${RESTART_POLICY:-unless-stopped}
